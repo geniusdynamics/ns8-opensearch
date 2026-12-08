@@ -48,11 +48,11 @@ Check if consumer credentials are scoped
     ${port} =    Execute Command    redis-cli --no-auth-warning hget module/${module_id}/srv/tcp/opensearch port
     ${port} =    Strip String    ${port}
     # Its own indexes are writable
-    ${own} =    Execute Command    curl -k -s -o /dev/null -w '\\%{http_code}' -X PUT -H 'Content-Type: application/json' -d '{"a":1}' -u '${consumer}[username]:${consumer}[password]' https://127.0.0.1:${port}/testconsumer-files/_doc/1
-    Should Be Equal    ${own}    201
+    ${own} =    Execute Command    curl -k -s -o /dev/null -D - -X PUT -H 'Content-Type: application/json' -d '{"a":1}' -u '${consumer}[username]:${consumer}[password]' https://127.0.0.1:${port}/testconsumer-files/_doc/1 | head -1
+    Should Contain    ${own}    201
     # Other indexes are not
-    ${other} =    Execute Command    curl -k -s -o /dev/null -w '\\%{http_code}' -u '${consumer}[username]:${consumer}[password]' https://127.0.0.1:${port}/other-index
-    Should Be Equal    ${other}    403
+    ${other} =    Execute Command    curl -k -s -o /dev/null -D - -u '${consumer}[username]:${consumer}[password]' https://127.0.0.1:${port}/other-index | head -1
+    Should Contain    ${other}    403
     ${members} =    Execute Command    redis-cli --no-auth-warning smembers module/${module_id}/dependents
     Should Contain    ${members}    testconsumer
 
