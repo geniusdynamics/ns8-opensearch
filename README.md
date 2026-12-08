@@ -111,11 +111,39 @@ consumer's `build-images.sh`:
 
 then call:
 
-    api-cli run module/opensearch1/register-consumer --data '{"index_prefix": "nextcloud"}'
+    api-cli run module/opensearch1/register-consumer --data '{"consumer_module_id": "nextcloud1", "index_prefix": "nextcloud"}'
 
-The output holds `host`, `port`, `protocol`, `username`, `password` and
-`index_prefix`: the user can manage the indexes matching `<index_prefix>*`.
-The password is returned only once; a repeated call replaces it.
+(`consumer_module_id` is accepted only outside a module task: a calling module
+is identified by its task context and may not claim another identity.)
+
+The output holds `host`, `port`, `protocol`, `username`, `password`,
+`index_prefix`, `provider_module_id` and `provider_module_uuid`: the user can
+manage the indexes matching `<index_prefix>*`. The password is returned only
+once; a repeated call replaces it. To remove the user, the role and the
+dependency record:
+
+    api-cli run module/opensearch1/unregister-consumer --data '{"consumer_module_id": "nextcloud1"}'
+
+### Dependency tracking and SBOM
+
+- The Redis set `module/opensearch1/dependents` lists the modules consuming
+  this instance; the consumer records the reverse link in its own
+  `module/<id>/dependencies` set and in `state/dependencies.json`.
+- At the end of every `configure-module`, `push-sbom` builds a CycloneDX 1.5
+  SBOM of this instance (root `ns8:<MODULE_UUID>`, plus its live upstream
+  dependencies) and saves it to `state/sbom/live-sbom.json`.
+- If OWASP Dependency-Track is configured, the SBOM is uploaded to it. The
+  URL and API key come from `state/sbom.env` (`DTRACK_URL`,
+  `DTRACK_API_KEY`), the cluster-wide Redis hash `cluster/sbom_telemetry`
+  (`url`, `api_key`), or a discovered `dependencytrack`/`http` service. The
+  upload never fails the configuration: without Dependency-Track the SBOM is
+  only saved locally.
+- The base SBOM of the runtime images is generated at build time under
+  `imageroot/etc/ns8-sbom/` (`syft` or `trivy` when available).
+
+Cluster-wide telemetry setup, once:
+
+    redis-cli -p 6379 HSET cluster/sbom_telemetry url "https://dtrack.example.org" api_key "odt_..."
 
 ## Get the configuration
 

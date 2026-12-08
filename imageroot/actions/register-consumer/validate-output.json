@@ -10,7 +10,9 @@
         "protocol",
         "username",
         "password",
-        "index_prefix"
+        "index_prefix",
+        "provider_module_id",
+        "provider_module_uuid"
     ],
     "properties": {
         "host": {
@@ -32,6 +34,12 @@
             "type": "string"
         },
         "index_prefix": {
+            "type": "string"
+        },
+        "provider_module_id": {
+            "type": "string"
+        },
+        "provider_module_uuid": {
             "type": "string"
         }
     }

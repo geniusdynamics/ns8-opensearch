@@ -13,5 +13,6 @@
 set -e
 exec 1>&2
 
-# Obtain scoped index credentials for the caller (see actions/register-consumer)
-redis-exec SADD "${AGENT_ID}/roles/consumer" "register-consumer"
+# Obtain or remove scoped index credentials for the caller
+# (see actions/register-consumer and actions/unregister-consumer)
+redis-exec SADD "${AGENT_ID}/roles/consumer" "register-consumer" "unregister-consumer"

@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Remove the credentials created by register-consumer and the dependency
+# record. Called by an administrator, or by the consumer module when it
+# removes the integration (opensearch@any:consumer authorization).
+#
+# Best effort: if the engine is down the credential is left behind (its
+# password is not known to this module) but the dependency record is cleared.
+
+import json
+import os
+import re
+import sys
+
+import agent
+import opensearch_security as security
+
+data = json.load(sys.stdin)
+
+
+def invalid(field, error):
+    agent.set_status("validation-failed")
+    json.dump([{"field": field, "parameter": field, "value": data.get(field, ""), "error": error}],
+              sys.stdout)
+    sys.exit(3)
+
+
+task_user = os.environ.get("AGENT_TASK_USER", "")
+requested = data.get("consumer_module_id") or ""
+if task_user:
+    if not re.fullmatch(r"module/[A-Za-z0-9_.-]+", task_user):
+        invalid("consumer_module_id", "caller_not_a_module")
+    consumer = task_user.split("/", 1)[1]
+    if requested and requested != consumer:
+        invalid("consumer_module_id", "consumer_module_id_not_allowed")
+else:
+    if not requested:
+        invalid("consumer_module_id", "consumer_module_id_required")
+    consumer = requested
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", consumer):
+    invalid("consumer_module_id", "invalid_name")
+
+suffix = re.sub(r"[^A-Za-z0-9_-]", "_", consumer)
+username = f"ns8_{suffix}"
+role = f"ns8_{suffix}_role"
+
+try:
+    security.wait(timeout=60)
+    security.delete(f"/_plugins/_security/api/internalusers/{username}")
+    security.delete(f"/_plugins/_security/api/roles/{role}")
+    security.delete(f"/_plugins/_security/api/rolesmapping/{role}")
+except Exception as ex:
+    print(agent.SD_WARNING + f"cannot remove the OpenSearch credentials of {consumer}: {ex}",
+          file=sys.stderr)
+
+prdb = agent.redis_connect(privileged=True)
+prdb.srem(f"module/{os.environ['MODULE_ID']}/dependents", consumer)
+
+json.dump({"unregistered": True, "consumer_module_id": consumer}, fp=sys.stdout)

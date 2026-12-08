@@ -39,6 +39,50 @@ buildah run \
     nodebuilder-opensearch \
     sh -c "yarn install && yarn build"
 
+# Base SBOM of the runtime images: imageroot/bin/push-sbom merges it with the
+# live NS8 dependency graph. syft and trivy are optional in the build
+# environment; without them a metadata document still records the exact
+# image references, so the module always embeds a valid CycloneDX file.
+generate_base_sbom() {
+    local name="$1" image="$2"
+    local file="${PWD}/imageroot/etc/ns8-sbom/${name}.cdx.json"
+    local repo="${image%:*}" tag="${image##*:}"
+    if command -v syft >/dev/null 2>&1; then
+        syft "${image}" -o cyclonedx-json > "${file}" || rm -f "${file}"
+    elif command -v trivy >/dev/null 2>&1; then
+        trivy image --quiet --format cyclonedx --output "${file}" "${image}" || rm -f "${file}"
+    fi
+    if [ ! -s "${file}" ]; then
+        cat > "${file}" <<EOF
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "metadata": {
+    "component": {
+      "type": "container",
+      "bom-ref": "pkg:docker/${repo#docker.io/}@${tag}",
+      "name": "${repo#docker.io/}",
+      "version": "${tag}"
+    }
+  },
+  "components": [
+    {
+      "type": "container",
+      "bom-ref": "pkg:docker/${repo#docker.io/}@${tag}",
+      "name": "${repo#docker.io/}",
+      "version": "${tag}"
+    }
+  ]
+}
+EOF
+    fi
+}
+
+rm -rf "${PWD}/imageroot/etc/ns8-sbom"
+mkdir -p "${PWD}/imageroot/etc/ns8-sbom"
+generate_base_sbom opensearch "docker.io/opensearchproject/opensearch:${OPENSEARCH_VERSION}"
+generate_base_sbom opensearch-dashboards "docker.io/opensearchproject/opensearch-dashboards:${OPENSEARCH_DASHBOARDS_VERSION}"
+
 # Add imageroot directory to the container image
 buildah add "${container}" imageroot /imageroot
 buildah add "${container}" ui/dist /ui

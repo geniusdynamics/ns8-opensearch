@@ -1,0 +1,19 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Unregister a consumer module",
+    "$id": "http://nethserver.org/json-schema/task/output/opensearch/unregister-consumer",
+    "description": "Result of the removal",
+    "type": "object",
+    "required": [
+        "unregistered",
+        "consumer_module_id"
+    ],
+    "properties": {
+        "unregistered": {
+            "type": "boolean"
+        },
+        "consumer_module_id": {
+            "type": "string"
+        }
+    }
+}

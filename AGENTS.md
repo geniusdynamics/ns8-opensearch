@@ -103,3 +103,34 @@ Use this when an action needs to trigger another action of the same module.
 
 ## Testing
 Robot Framework tests in `tests/`. Run in order by filename: install → test → uninstall.
+
+---
+
+## NS8 Ecosystem Standards: Service Discovery, Dependency Tracking & CycloneDX SBOMs
+
+All modules in this repository family (`ns8-opensearch`, `ns8-graylog`, `ns8-parsedmarc`, `ns8-openbao`, `ns8-kumomta`, etc.) MUST implement the following standardized contract so services auto-discover across `@any` cluster nodes and report live topology to `ns8-dependencytrack`.
+
+### 1. Deterministic Identity & `bom-ref` Convention
+- Every module instance identifies itself in CycloneDX SBOMs using:
+  - `bom-ref`: `ns8:<MODULE_UUID>`
+  - `name`: `<MODULE_ID>` (e.g., `opensearch1`, `graylog1`, `kumomta1`)
+  - `properties`: `ns8:module_id`, `ns8:module_uuid`, `ns8:node_id`, `ns8:image_url`
+- Because `bom-ref` is derived solely from `MODULE_UUID`, any downstream consumer that discovers an upstream provider via Redis (`agent.list_service_providers`) already possesses the exact `uuid` needed to link to it in its own CycloneDX `dependencies` graph.
+
+### 2. Service Provider Contract (For Modules Offering Services to Other Modules)
+- **Network Binding:** Bind inter-module service ports to `${NODE_VPN_IP}:${TCP_PORT}` (WireGuard `wg0`), never `127.0.0.1` alone, so `@any` consumers on other worker nodes can connect. Read the address from Redis: `HGET node/${NODE_ID}/vpn ip_address`.
+- **Redis Discovery Key:** Publish `module/${MODULE_ID}/srv/<transport>/<service_name>` containing at minimum:
+  - `host` (`NODE_VPN_IP`), `port` (`TCP_PORT`), `protocol`, `node` (`NODE_ID`), `uuid` (`MODULE_UUID`).
+- **RBAC Role:** A role is a Redis set the provider creates in its own `create-module` grants, e.g. `redis-exec SADD "${AGENT_ID}/roles/consumer" "register-consumer" "unregister-consumer"`. There is no `org.nethserver.roles.*` label mechanism: consumers request the role with `<provider>@any:consumer` in their own `org.nethserver.authorizations` label.
+- **Lifecycle Events:** Publish `module/${MODULE_ID}/event/service-<service_name>-changed` whenever endpoints, TLS, or credentials change, and delete the `srv/*` Redis key in `destroy-module`.
+
+### 3. Service Consumer Contract (For Modules Depending on Other Modules)
+- **Authorizations:** Request `<provider>@any:consumer` in `build-images.sh`.
+- **Conditional Bindings:** Only bind and record dependencies that are actively enabled in `configure-module`. Persist active upstream bindings (`module_id`, `module_uuid`, `service_name`) in `state/dependencies.json` and in the module's own Redis set `module/${MODULE_ID}/dependencies` (a module can write only its own namespace: the provider records `module/<provider>/dependents`).
+- **Event Filtering (`@any` safety):** Event handlers under `imageroot/events/service-<name>-changed/` receive events from ALL instances of `<provider>` in the cluster. Always compare `payload["module_uuid"]` against the bound `module_uuid` in `state/dependencies.json` and exit `0` immediately if they do not match.
+- **Cleanup:** On `destroy-module` (or when an optional integration is toggled off in `configure-module`), invoke `unregister-consumer` on the upstream provider and remove the entry from `state/dependencies.json`.
+
+### 4. CycloneDX SBOM Telemetry (`imageroot/bin/push-sbom`)
+- **Build-Time Base SBOM:** `build-images.sh` generates one CycloneDX document per runtime image into `imageroot/etc/ns8-sbom/` (with `syft` or `trivy` when available, otherwise a metadata-only document). At runtime they are read from `$AGENT_INSTALL_DIR/etc/ns8-sbom/`.
+- **Runtime Topology Merge:** At the end of `configure-module` (and after handling any upstream `service-*-changed` event), run `push-sbom` to merge the base SBOMs with the live upstream `ns8:<uuid>` dependencies from `state/dependencies.json`.
+- **Non-Blocking Delivery:** Push the merged CycloneDX JSON to `ns8-dependencytrack` (`PUT /api/v1/bom`) with a timeout of at most 10 seconds. The URL and API key come from `state/sbom.env`, the cluster-wide Redis hash `cluster/sbom_telemetry` (`url`, `api_key`), or a discovered `dependencytrack`/`http` service. Failure to reach Dependency-Track must log a warning and NEVER block module startup or configuration.
