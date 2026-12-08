@@ -11,6 +11,7 @@
 # configuration files are rendered by the next steps.
 
 import json
+import sys
 
 import opensearch_sso as sso
 
