@@ -1,0 +1,38 @@
+#!/bin/bash
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Apply the rendered security configuration (config.yml, roles_mapping.yml)
+# to the security index with the demo admin certificate. Run at every
+# opensearch-app start: the security plugin reads the static files only when
+# it initializes the index.
+
+set -e
+exec 1>&2
+
+# Wait for the REST API to answer (the admin certificate is trusted)
+for _ in $(seq 1 36); do
+    if podman exec opensearch-app curl -sk https://127.0.0.1:9200 -o /dev/null; then
+        break
+    fi
+    sleep 5
+done
+
+# securityadmin applies a whole directory: stage the node's own configuration
+# files (the admin password hash among them) and overwrite the ones this
+# module manages.
+podman exec opensearch-app bash -c '
+set -e
+rm -rf /tmp/ns8-security
+mkdir -p /tmp/ns8-security
+cp /usr/share/opensearch/config/opensearch-security/*.yml /tmp/ns8-security/
+cp /usr/local/share/ns8-security/*.yml /tmp/ns8-security/
+exec /usr/share/opensearch/plugins/opensearch-security/tools/securityadmin.sh \
+    -cd /tmp/ns8-security -icl -nhnv \
+    -cacert /usr/share/opensearch/config/root-ca.pem \
+    -cert /usr/share/opensearch/config/kirk.pem \
+    -key /usr/share/opensearch/config/kirk-key.pem
+'

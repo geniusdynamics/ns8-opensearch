@@ -6,22 +6,23 @@
 #
 
 import json
-import sys
-import agent
 import os
+import sys
+
+import agent
 
 # Try to parse the stdin as JSON.
 # If parsing fails, output everything to stderr
 data = json.load(sys.stdin)
 
-# Setup default values
 host = data["host"]
 h2hs = data.get("http2https", True)
 
-# Configure Traefik route for API
+# Only OpenSearch Dashboards is published through Traefik: the OpenSearch
+# REST API stays a private service for other modules (srv/tcp/opensearch).
 set_route_data = {
     'instance': os.environ['MODULE_ID'],
-    'url':  'http://127.0.0.1:' + os.environ["TCP_PORT"],
+    'url': 'http://127.0.0.1:' + os.environ["DASHBOARDS_PORT"],
     'host': host,
     'http2https': h2hs,
     'lets_encrypt_check': True,

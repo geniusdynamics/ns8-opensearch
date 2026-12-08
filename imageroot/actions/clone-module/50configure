@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Re-apply the configuration to the cloned instance. The clone copied the
+# whole state directory, so the saved settings are in os.environ.
+
+import os
+
+import agent
+
+configure_retval = agent.tasks.run(agent_id=os.environ['AGENT_ID'], action='configure-module', data={
+    "host": os.environ["TRAEFIK_HOST"],
+    "http2https": os.environ.get("TRAEFIK_HTTP2HTTPS", "True") == "True",
+    "lets_encrypt": False,
+    "heap_mb": int(os.environ.get("OPENSEARCH_HEAP_MB") or 1024),
+    "sso": {
+        "enabled": os.environ.get("SSO_ENABLED") == "true",
+        "provider": os.environ.get("SSO_PROVIDER", ""),
+        "domain": os.environ.get("SSO_DOMAIN", ""),
+        "admin_group": os.environ.get("SSO_ADMIN_GROUP", ""),
+    },
+})
+agent.assert_exp(configure_retval['exit_code'] == 0, "The configure-module subtask failed!")

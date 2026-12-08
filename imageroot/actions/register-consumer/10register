@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Give a consuming module a dedicated OpenSearch user, role and index prefix,
+# so it can store its data here without the admin credentials. The caller is
+# identified by the task context (it needs the opensearch@any:consumer
+# authorization); an administrator can name the module with module_id.
+#
+# The returned password is the only copy: it is not saved by this module. A
+# repeated call creates a new password for the same user.
+
+import base64
+import json
+import os
+import re
+import secrets
+import ssl
+import string
+import sys
+import time
+import urllib.error
+import urllib.request
+
+import agent
+
+NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
+
+data = json.load(sys.stdin)
+
+
+def invalid(field, error):
+    agent.set_status("validation-failed")
+    json.dump([{"field": field, "parameter": field, "value": data.get(field, ""), "error": error}],
+              sys.stdout)
+    sys.exit(3)
+
+
+task_user = os.environ.get("AGENT_TASK_USER", "")
+if task_user:
+    if "module_id" in data:
+        invalid("module_id", "module_id_not_allowed")
+    if not re.fullmatch(r"module/[A-Za-z0-9_.-]+", task_user):
+        invalid("module_id", "caller_not_a_module")
+    module = task_user.removeprefix("module/")
+else:
+    if not data.get("module_id"):
+        invalid("module_id", "module_id_required")
+    module = data["module_id"]
+
+prefix = (data.get("index_prefix") or module).strip()
+for value, field in ((module, "module_id"), (prefix, "index_prefix")):
+    if not NAME_RE.fullmatch(value):
+        invalid(field, "invalid_name")
+
+username = f"{module}_app"
+role = f"{module}_app"
+alphabet = string.ascii_letters + string.digits + "!#%+,-.:?@_~"
+password = "".join(secrets.choice(alphabet) for _ in range(32))
+
+state = os.environ["AGENT_STATE_DIR"]
+admin_password = agent.read_envfile(os.path.join(state, "passwords.env"))["OPENSEARCH_INITIAL_ADMIN_PASSWORD"]
+base_url = f"https://127.0.0.1:{os.environ['OPENSEARCH_PORT']}"
+context = ssl.create_default_context()
+context.check_hostname = False
+context.verify_mode = ssl.CERT_NONE
+authorization = "Basic " + base64.b64encode(f"admin:{admin_password}".encode()).decode()
+
+
+def api(method, path, body=None):
+    payload = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(base_url + path, data=payload, method=method, headers={
+        "Authorization": authorization,
+        "Content-Type": "application/json",
+    })
+    with urllib.request.urlopen(request, context=context, timeout=30) as response:
+        return json.loads(response.read() or b"{}")
+
+
+# The engine may still be starting: retry the connection for a while.
+deadline = time.time() + 180
+while True:
+    try:
+        api("GET", "/_cluster/health")
+        break
+    except (urllib.error.URLError, ConnectionError, OSError) as ex:
+        if time.time() > deadline:
+            print(agent.SD_ERR + f"OpenSearch is not reachable: {ex}", file=sys.stderr)
+            sys.exit(2)
+        time.sleep(5)
+
+api("PUT", f"/_plugins/_security/api/roles/{role}", {
+    "cluster_permissions": ["cluster_monitor", "indices:data/read/scroll"],
+    "index_permissions": [{
+        "index_patterns": [f"{prefix}*"],
+        "allowed_actions": ["indices_all"],
+    }],
+    "tenant_permissions": [],
+})
+api("PUT", f"/_plugins/_security/api/internalusers/{username}", {
+    "password": password,
+    "backend_roles": [],
+    "attributes": {"ns8_module": module, "index_prefix": prefix},
+})
+api("PUT", f"/_plugins/_security/api/rolesmapping/{role}", {
+    "users": [username],
+    "backend_roles": [],
+    "hosts": [],
+})
+
+rdb = agent.redis_connect(use_replica=True)
+vpn_address = rdb.hget(f"node/{os.environ['NODE_ID']}/vpn", "ip_address") or "127.0.0.1"
+json.dump({
+    "host": vpn_address,
+    "port": int(os.environ["OPENSEARCH_PORT"]),
+    "protocol": "https",
+    "username": username,
+    "password": password,
+    "index_prefix": prefix,
+}, fp=sys.stdout)

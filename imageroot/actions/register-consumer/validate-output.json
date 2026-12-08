@@ -1,0 +1,38 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Register a consumer module",
+    "$id": "http://nethserver.org/json-schema/task/output/opensearch/register-consumer",
+    "description": "Credentials of the consumer module",
+    "type": "object",
+    "required": [
+        "host",
+        "port",
+        "protocol",
+        "username",
+        "password",
+        "index_prefix"
+    ],
+    "properties": {
+        "host": {
+            "type": "string"
+        },
+        "port": {
+            "type": "integer"
+        },
+        "protocol": {
+            "type": "string",
+            "enum": [
+                "https"
+            ]
+        },
+        "username": {
+            "type": "string"
+        },
+        "password": {
+            "type": "string"
+        },
+        "index_prefix": {
+            "type": "string"
+        }
+    }
+}

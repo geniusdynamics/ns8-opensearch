@@ -1,0 +1,35 @@
+#
+# Copyright (C) 2022 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+[Unit]
+Description=Podman opensearch-dashboards.service
+BindsTo=opensearch.service
+After=opensearch.service opensearch-app.service
+
+[Service]
+Environment=PODMAN_SYSTEMD_UNIT=%n
+EnvironmentFile=%S/state/environment
+WorkingDirectory=%S/state
+Restart=always
+RestartSec=10
+TimeoutStopSec=70
+ExecStartPre=/bin/rm -f %t/opensearch-dashboards.pid %t/opensearch-dashboards.ctr-id
+# The configuration file holds no secret: the client secret and the admin
+# password are injected as environment variables and expanded by Dashboards.
+ExecStart=/usr/bin/podman run --conmon-pidfile %t/opensearch-dashboards.pid \
+    --cidfile %t/opensearch-dashboards.ctr-id --cgroups=no-conmon \
+    --pod-id-file %t/opensearch.pod-id --replace -d --name opensearch-dashboards \
+    --env-file=%S/state/passwords.env \
+    --env-file=%S/state/oidc.env \
+    --volume %S/state/opensearch_dashboards.yml:/usr/share/opensearch-dashboards/config/opensearch_dashboards.yml:ro,z \
+    ${OPENSEARCH_DASHBOARDS_IMAGE}
+ExecStop=/usr/bin/podman stop --ignore --cidfile %t/opensearch-dashboards.ctr-id -t 10
+ExecStopPost=/usr/bin/podman rm --ignore -f --cidfile %t/opensearch-dashboards.ctr-id
+SyslogIdentifier=%u
+PIDFile=%t/opensearch-dashboards.pid
+Type=forking
+
+[Install]
+WantedBy=default.target

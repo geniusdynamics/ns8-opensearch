@@ -1,13 +1,17 @@
 {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "title": "Configure kickstart",
-    "$id": "http://nethserver.org/json-schema/task/input/kickstart/configure-module",
-    "description": "Configure kickstart",
+    "title": "Configure opensearch",
+    "$id": "http://nethserver.org/json-schema/task/input/opensearch/configure-module",
+    "description": "Configure opensearch",
     "examples": [
         {
-            "host": "kickstart.domain.org",
+            "host": "search.domain.org",
             "http2https": true,
-            "lets_encrypt": true
+            "lets_encrypt": true,
+            "heap_mb": 1024,
+            "sso": {
+                "enabled": false
+            }
         }
     ],
     "type": "object",
@@ -17,7 +21,7 @@
     "properties": {
         "host": {
             "type": "string",
-            "description": "Host name for the application, like 'kickstart.domain.org'",
+            "description": "Host name for the application, like 'search.domain.org'",
             "format": "hostname",
             "pattern": "\\."
         },
@@ -30,6 +34,39 @@
             "type": "boolean",
             "title": "HTTP to HTTPS redirection",
             "description": "Redirect all the HTTP requests to HTTPS"
+        },
+        "heap_mb": {
+            "type": "integer",
+            "title": "JVM heap size (MB)",
+            "description": "Memory the OpenSearch engine may use. Default 1024.",
+            "minimum": 512,
+            "maximum": 8192,
+            "default": 1024
+        },
+        "sso": {
+            "type": "object",
+            "description": "Optional single sign-on through an NS8 identity provider",
+            "additionalProperties": false,
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "provider": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "description": "module_uuid of the NS8 identity provider"
+                },
+                "domain": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "description": "User domain served by the provider"
+                },
+                "admin_group": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "description": "Directory group whose members are OpenSearch administrators"
+                }
+            }
         }
     }
 }

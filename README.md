@@ -1,172 +1,173 @@
-# ns8-kickstart
+# ns8-opensearch
 
-This is a template module for [NethServer 8](https://github.com/NethServer/ns8-core).
-To start a new module from it:
+[OpenSearch](https://opensearch.org/) is a distributed search and analytics
+engine, with [OpenSearch Dashboards](https://opensearch.org/docs/latest/dashboards/)
+as its web interface. This module runs both on
+[NethServer 8](https://github.com/NethServer/ns8-core) in a rootless Podman pod,
+behind Traefik.
 
-1. Click on [Use this template](https://github.com/NethServer/ns8-kickstart/generate).
-   Name your repo with `ns8-` prefix (e.g. `ns8-mymodule`). 
-   Do not end your module name with a number, like ~~`ns8-baaad2`~~!
+- **OpenSearch Dashboards** is published at the module URL (`https://<host>`).
+- **The OpenSearch REST API** is a private service for other modules, reached
+  on the cluster WireGuard VPN (see [Use from another module](#use-from-another-module)).
 
-1. Clone the repository, enter the cloned directory and
-   [configure your GIT identity](https://git-scm.com/book/en/v2/Getting-Started-First-Time-Git-Setup#_your_identity)
-
-1. Rename some references inside the repo:
-   ```
-   modulename=$(basename $(pwd) | sed 's/^ns8-//') &&
-   git mv imageroot/systemd/user/kickstart.service imageroot/systemd/user/${modulename}.service &&
-   git mv imageroot/systemd/user/kickstart-app.service imageroot/systemd/user/${modulename}-app.service && 
-   git mv tests/kickstart.robot tests/${modulename}.robot &&
-   sed -i "s/kickstart/${modulename}/g" $(find .github/ * -type f) &&
-   git commit -a -m "Repository initialization"
-   ```
-
-1. Edit this `README.md` file, by replacing this section with your module
-   description
-
-1. Adjust `.github/workflows` to your needs. `clean-registry.yml` might
-   need the proper list of image names to work correctly. Unused workflows
-   can be disabled from the GitHub Actions interface.
-
-1. Commit and push your local changes
+The engine keeps its data in the `opensearch-data` Podman volume. The security
+plugin is enabled: the API and Dashboards use HTTPS with the demo certificates
+shipped by the upstream image, and the administrator password is generated when
+the instance is created.
 
 ## Install
 
 Instantiate the module with:
 
-    add-module ghcr.io/nethserver/kickstart:latest 1
+    add-module ghcr.io/geniusdynamics/opensearch:latest 1
 
-The output of the command will return the instance name.
-Output example:
+The output of the command returns the instance name. Example:
 
-    {"module_id": "kickstart1", "image_name": "kickstart", "image_url": "ghcr.io/nethserver/kickstart:latest"}
+    {"module_id": "opensearch1", "image_name": "opensearch", "image_url": "ghcr.io/geniusdynamics/opensearch:latest"}
 
 ## Configure
 
-Let's assume that the mattermost instance is named `kickstart1`.
+Let's assume the instance is named `opensearch1`.
 
-Launch `configure-module`, by setting the following parameters:
-- `host`: a fully qualified domain name for the application
-- `http2https`: enable or disable HTTP to HTTPS redirection (true/false)
-- `lets_encrypt`: enable or disable Let's Encrypt certificate (true/false)
+    api-cli run configure-module --agent module/opensearch1 --data - <<EOF
+    {
+      "host": "search.example.org",
+      "http2https": true,
+      "lets_encrypt": false,
+      "heap_mb": 1024
+    }
+    EOF
 
+The above command:
 
-Example:
+- starts the OpenSearch engine and OpenSearch Dashboards
+- configures a Traefik virtual host for Dashboards
+- publishes the API as a cluster service
 
-```
-api-cli run configure-module --agent module/kickstart1 --data - <<EOF
-{
-  "host": "kickstart.domain.com",
-  "http2https": true,
-  "lets_encrypt": false
-}
-EOF
-```
+Options:
 
-The above command will:
-- start and configure the kickstart instance
-- configure a virtual host for trafik to access the instance
+- `host`: the public hostname (required)
+- `http2https`: force HTTPS (default true)
+- `lets_encrypt`: request a Let's Encrypt certificate
+- `heap_mb`: JVM heap of the engine, 512-8192 (default 1024)
+- `sso`: optional single sign-on settings, see below
+
+The same settings are available in the module UI.
+
+### Administrator credentials
+
+The `admin` password is generated at installation and saved in
+`state/passwords.env`:
+
+    runagent -m opensearch1 cat state/passwords.env
+
+Use it to sign in to Dashboards and to call the REST API. Keep a copy: it is in
+the module backup, but a lost volume cannot be recovered otherwise.
+
+## Single sign-on (optional)
+
+Users can sign in to OpenSearch Dashboards through an NS8 identity provider
+over OpenID Connect. In the module settings enable **Single sign-on**, choose
+the provider and the user domain, and save. Any IdP module advertising the
+`oidc` service works: `ns8-idp`, Keycloak and LemonLDAP::NG are the ones known
+to this module.
+
+- The module registers itself as an OIDC client on the IdP with the standard
+  `register-client` action (client ID: the module ID; callback:
+  `https://<host>/auth/openid/login`).
+- It binds the user domain to this module if it is not already.
+- Every directory group of the signed-in user becomes an OpenSearch backend
+  role. Members of the **Administrator group** (optional setting) get the
+  `all_access` role; every other authenticated user can use Dashboards
+  (`kibana_user`).
+- HTTPS redirection must be on.
+
+The client secret is kept in `state/oidc.env` (mode 0600, backed up) and never
+returned to the UI. Local `admin` sign-in always remains available.
+
+When the identity provider changes its address, issuer or domain, the
+`service-oidc-changed` event handler re-registers the client and re-applies the
+configuration.
+
+## Use from another module
+
+This module publishes the OpenSearch REST API as an NS8 service provider:
+
+    module/opensearch1/srv/tcp/opensearch
+
+with `host` (cluster VPN address), `port`, `protocol`, `url` and `uuid`. When
+the endpoint changes the module fires `service-opensearch-changed`:
+
+    import agent
+
+    rdb = agent.redis_connect(use_replica=True)
+    providers = agent.list_service_providers(rdb, "opensearch", "tcp")
+
+A consumer obtains scoped credentials (a dedicated user, role and index
+prefix) with the `register-consumer` action. Declare the authorization in the
+consumer's `build-images.sh`:
+
+    --label="org.nethserver.authorizations=opensearch@any:consumer"
+
+then call:
+
+    api-cli run module/opensearch1/register-consumer --data '{"index_prefix": "nextcloud"}'
+
+The output holds `host`, `port`, `protocol`, `username`, `password` and
+`index_prefix`: the user can manage the indexes matching `<index_prefix>*`.
+The password is returned only once; a repeated call replaces it.
 
 ## Get the configuration
-You can retrieve the configuration with
 
-```
-api-cli run get-configuration --agent module/kickstart1
-```
+    api-cli run get-configuration --agent module/opensearch1
+
+It returns `host`, `http2https`, `lets_encrypt`, `heap_mb`, the saved `sso`
+settings (never the client secret) and the available `sso_providers`.
 
 ## Uninstall
 
-To uninstall the instance:
-
-    remove-module --no-preserve kickstart1
+    remove-module --no-preserve opensearch1
 
 ## Update
 
-To Update the instance:
+    api-cli run update-module --data '{"module_url":"ghcr.io/geniusdynamics/opensearch:latest","instances":["opensearch1"],"force":true}'
 
-    api-cli run update-module --data '{"module_url":"ghcr.io/nethserver/kickstart:latest","instances":["kickstart1"],"force":true}'
+## Backup and restore
 
-## Smarthost setting discovery
-
-Some configuration settings, like the smarthost setup, are not part of the
-`configure-module` action input: they are discovered by looking at some
-Redis keys.  To ensure the module is always up-to-date with the
-centralized [smarthost
-setup](https://nethserver.github.io/ns8-core/core/smarthost/) every time
-kickstart starts, the command `bin/discover-smarthost` runs and refreshes
-the `state/smarthost.env` file with fresh values from Redis.
-
-Furthermore if smarthost setup is changed when kickstart is already
-running, the event handler `events/smarthost-changed/10reload_services`
-restarts the main module service.
-
-See also the `systemd/user/kickstart.service` file.
-
-This setting discovery is just an example to understand how the module is
-expected to work: it can be rewritten or discarded completely.
+Backed up: the `opensearch-data` volume, `state/passwords.env` and
+`state/oidc.env`. The configuration files are regenerated by
+`configure-module`, also during a restore.
 
 ## Debug
 
-some CLI are needed to debug
+- Environment of the instance:
 
-- The module runs under an agent that initiate a lot of environment variables (in /home/kickstart1/.config/state), it could be nice to verify them
-on the root terminal
+      runagent -m opensearch1 env
 
-    `runagent -m kickstart1 env`
+- Inspect the containers:
 
-- you can become runagent for testing scripts and initiate all environment variables
-  
-    `runagent -m kickstart1`
+      runagent -m opensearch1
+      podman ps
+      podman exec opensearch-app env
+      podman exec -ti opensearch-app bash
 
- the path become : 
-```
-    echo $PATH
-    /home/kickstart1/.config/bin:/usr/local/agent/pyenv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/usr/
-```
+- OpenSearch administrator credentials:
 
-- if you want to debug a container or see environment inside
- `runagent -m kickstart1`
- ```
-podman ps
-CONTAINER ID  IMAGE                                      COMMAND               CREATED        STATUS        PORTS                    NAMES
-d292c6ff28e9  localhost/podman-pause:4.6.1-1702418000                          9 minutes ago  Up 9 minutes  127.0.0.1:20015->80/tcp  80b8de25945f-infra
-d8df02bf6f4a  docker.io/library/postgres:15.5-alpine3.19          --character-set-s...  9 minutes ago  Up 9 minutes  127.0.0.1:20015->80/tcp  postgresql-app
-9e58e5bd676f  docker.io/library/nginx:stable-alpine3.17  nginx -g daemon o...  9 minutes ago  Up 9 minutes  127.0.0.1:20015->80/tcp  kickstart-app
-```
+      runagent -m opensearch1 cat state/passwords.env
 
-you can see what environment variable is inside the container
-```
-podman exec  kickstart-app env
-TERM=xterm
-container=podman
-NGINX_VERSION=1.24.0
-PKG_RELEASE=1
-NJS_VERSION=0.7.12
-NGINX_IMAGE=docker.io/nginx:stable-alpine3.17
-CONFIG_DATABASE_URI="postgresql://postgres:Nethesis,1234@127.0.0.1:5432/toto"
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-HOME=/root
-```
+- API with the administrator password:
 
-you can run a shell inside the container
+      runagent -m opensearch1
+      curl -k -u admin:"$OPENSEARCH_INITIAL_ADMIN_PASSWORD" https://127.0.0.1:$OPENSEARCH_PORT
 
-```
-podman exec -ti   kickstart-app sh
-/ # 
-```
 ## Testing
 
 Test the module using the `test-module.sh` script:
 
+    ./test-module.sh <NODE_ADDR> ghcr.io/geniusdynamics/opensearch:latest
 
-    ./test-module.sh <NODE_ADDR> ghcr.io/nethserver/kickstart:latest
-
-The tests are made using [Robot Framework](https://robotframework.org/)
+The tests are made using [Robot Framework](https://robotframework.org/).
 
 ## UI translation
 
 Translated with [Weblate](https://hosted.weblate.org/projects/ns8/).
-
-To setup the translation process:
-
-- add [GitHub Weblate app](https://docs.weblate.org/en/latest/admin/continuous.html#github-setup) to your repository
-- add your repository to [hosted.weblate.org]((https://hosted.weblate.org) or ask a NethServer developer to add it to ns8 Weblate project

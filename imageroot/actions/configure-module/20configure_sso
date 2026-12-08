@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Optional single sign-on through an NS8 identity provider: registers this
+# module as an OIDC client with the chosen IdP module (register-client, the
+# NS8 standard) and saves the choice. The OpenSearch and Dashboards
+# configuration files are rendered by the next steps.
+
+import json
+
+import opensearch_sso as sso
+
+data = json.load(sys.stdin)
+request = data.get("sso") or {}
+
+config = sso.resolve(request, apply=True)
+sso.store(config)

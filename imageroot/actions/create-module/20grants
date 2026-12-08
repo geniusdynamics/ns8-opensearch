@@ -1,0 +1,17 @@
+#!/bin/bash
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Roles this module offers to other modules. They are Redis sets under
+# module/<id>/roles/<role>: a consumer declares, for example,
+# `opensearch@any:consumer` in its own org.nethserver.authorizations label.
+# See https://docs.nethserver.org/projects/ns8/en/latest/modules/agent.html
+
+set -e
+exec 1>&2
+
+# Obtain scoped index credentials for the caller (see actions/register-consumer)
+redis-exec SADD "${AGENT_ID}/roles/consumer" "register-consumer"

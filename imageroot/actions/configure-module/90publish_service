@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Publish the OpenSearch REST API as an NS8 service provider, so other
+# modules on any cluster node can discover it:
+#
+#   rdb = agent.redis_connect(use_replica=True)
+#   providers = agent.list_service_providers(rdb, "opensearch", "tcp")
+#
+# The record holds no secret: a module obtains scoped credentials with the
+# register-consumer action (opensearch@any:consumer authorization).
+# The key is removed by destroy-module.
+
+import json
+import os
+import sys
+
+import agent
+
+module_id = os.environ["MODULE_ID"]
+key = f"module/{module_id}/srv/tcp/opensearch"
+port = os.environ["OPENSEARCH_PORT"]
+
+rdb = agent.redis_connect(privileged=True)
+vpn_address = rdb.hget(f"node/{os.environ['NODE_ID']}/vpn", "ip_address") or ""
+record = {}
+if vpn_address:
+    record = {
+        "host": vpn_address,
+        "port": port,
+        "protocol": "https",
+        "url": f"https://{vpn_address}:{port}",
+        "uuid": os.environ.get("MODULE_UUID", ""),
+    }
+    rdb.hset(key, mapping=record)
+else:
+    # Without the cluster VPN address the API cannot be reached from other
+    # nodes: do not advertise a misleading endpoint.
+    print(agent.SD_WARNING + "the node VPN address is unknown: the OpenSearch service is not published",
+          file=sys.stderr)
+    rdb.delete(key)
+
+rdb.publish(f"module/{module_id}/event/service-opensearch-changed", json.dumps({
+    "reason": "configure-module",
+    "module_id": module_id,
+    "module_uuid": os.environ.get("MODULE_UUID", ""),
+    "node_id": int(os.environ["NODE_ID"]),
+    **record,
+}))
