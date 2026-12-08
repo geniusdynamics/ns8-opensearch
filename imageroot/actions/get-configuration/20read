@@ -9,18 +9,25 @@
 # Read configuration
 #
 
+import json
 import os
 import sys
-import json
+
 import agent
+import opensearch_sso as sso
 
 # Prepare return variable
 config = {}
 
 # Read current configuration from the environment file
-config["host"] = os.getenv("TRAEFIK_HOST","")
+config["host"] = os.getenv("TRAEFIK_HOST", "")
 config["http2https"] = os.getenv("TRAEFIK_HTTP2HTTPS") == "True"
-config["lets_encrypt"] = agent.get_route(os.environ['MODULE_ID']).get('lets_encrypt', False)
+config["lets_encrypt"] = agent.get_route(os.environ["MODULE_ID"]).get("lets_encrypt", False)
+config["heap_mb"] = int(os.getenv("OPENSEARCH_HEAP_MB") or 1024)
+# The saved single sign-on choice (never the client secret) and the NS8
+# identity providers the administrator can choose from
+config["sso"] = sso.public()
+config["sso_providers"] = sso.providers()
 
 # Dump the configuration to stdout
 json.dump(config, fp=sys.stdout)

@@ -6,35 +6,27 @@
 #
 
 import json
+import os
 import sys
+
 import agent
 
 # Try to parse the stdin as JSON.
 # If parsing fails, output everything to stderr
 data = json.load(sys.stdin)
-# Setup default values
-host = data.get("host")
+
+host = data["host"]
 h2hs = data.get("http2https", True)
+
+# The platform assigns tcp-ports-demand=2 ports to this module: the first is
+# the OpenSearch REST API, the second is OpenSearch Dashboards.
+ports = [port for port in os.environ.get("TCP_PORTS", "").split(",") if port]
+if len(ports) < 2:
+    print(agent.SD_ERR + "two TCP ports are required: check org.nethserver.tcp-ports-demand", file=sys.stderr)
+    sys.exit(2)
 
 agent.set_env("TRAEFIK_HOST", host)
 agent.set_env("TRAEFIK_HTTP2HTTPS", h2hs)
-
-
-#This is specific to you module, so you need to change it accordingly.
-# we read a json stdin {"vars1":true, "var2":"foo", "vars3": 3} and we writ it to .config/state/environment
-# Upper case to set environment variable and minor case to read from stdin
-
-# this values must exists in the json stdin
-# agent.set_env("MAIL_SERVER", data["mail_server"])
-# agent.set_env("LDAP_DOMAIN", data["ldap_domain"])
-
-# you can add default values for the following variables
-# agent.set_env("MAIL_DOMAIN",data.get("mail_domain",""))
-# agent.set_env("WOWORKERSCOUNT",data.get("workers_count",3))
-# agent.set_env("AUXILIARYACCOUNT",data.get("auxiliary_account",True))
-# agent.set_env("ACTIVESYNC",data.get("activesync",False))
-
-
-# Make sure everything is saved inside the environment file
-# just before starting systemd unit
-#agent.dump_env()
+agent.set_env("OPENSEARCH_PORT", ports[0])
+agent.set_env("DASHBOARDS_PORT", ports[1])
+agent.set_env("OPENSEARCH_HEAP_MB", str(data.get("heap_mb", 1024)))

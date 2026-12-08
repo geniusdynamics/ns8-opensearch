@@ -1,0 +1,21 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Register a consumer module",
+    "$id": "http://nethserver.org/json-schema/task/input/opensearch/register-consumer",
+    "description": "Create scoped credentials for a module that stores its data in OpenSearch",
+    "type": "object",
+    "properties": {
+        "module_id": {
+            "type": "string",
+            "description": "Module to create the credentials for. Allowed only for tasks without a calling module",
+            "pattern": "^[A-Za-z0-9_.-]+$",
+            "maxLength": 64
+        },
+        "index_prefix": {
+            "type": "string",
+            "description": "Prefix of the indexes the module can use. Default: the module ID",
+            "pattern": "^[a-z0-9][a-z0-9_-]*$",
+            "maxLength": 63
+        }
+    }
+}

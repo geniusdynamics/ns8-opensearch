@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Render opensearch.env and the security configuration files (see
+# imageroot/pypkg/opensearch_conf.py).
+
+import opensearch_conf
+
+opensearch_conf.render_opensearch()

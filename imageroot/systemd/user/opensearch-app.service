@@ -1,0 +1,43 @@
+#
+# Copyright (C) 2022 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+[Unit]
+Description=Podman opensearch-app.service
+BindsTo=opensearch.service
+After=opensearch.service
+Before=opensearch-dashboards.service
+
+[Service]
+Environment=PODMAN_SYSTEMD_UNIT=%n
+EnvironmentFile=%S/state/environment
+WorkingDirectory=%S/state
+Restart=always
+RestartSec=10
+# The start includes the security configuration step below: wait for the API.
+TimeoutStartSec=600
+TimeoutStopSec=70
+ExecStartPre=/bin/rm -f %t/opensearch-app.pid %t/opensearch-app.ctr-id
+ExecStart=/usr/bin/podman run --conmon-pidfile %t/opensearch-app.pid \
+    --cidfile %t/opensearch-app.ctr-id --cgroups=no-conmon \
+    --pod-id-file %t/opensearch.pod-id --replace -d --name opensearch-app \
+    --ulimit nofile=65536:65536 \
+    --env-file=%S/state/opensearch.env \
+    --env-file=%S/state/passwords.env \
+    --volume opensearch-data:/usr/share/opensearch/data:Z \
+    --volume %S/security:/usr/local/share/ns8-security:ro,z \
+    ${OPENSEARCH_IMAGE}
+# Apply config.yml and roles_mapping.yml (single sign-on included) to the
+# security index once the node answers. Best effort: a failure keeps the
+# default configuration and the node running.
+ExecStartPost=-runagent apply-security-config
+ExecStop=/usr/bin/podman stop --ignore --cidfile %t/opensearch-app.ctr-id -t 10
+ExecStopPost=/usr/bin/podman rm --ignore -f --cidfile %t/opensearch-app.ctr-id
+ExecReload=/usr/bin/podman kill -s HUP opensearch-app
+SyslogIdentifier=%u
+PIDFile=%t/opensearch-app.pid
+Type=forking
+
+[Install]
+WantedBy=default.target

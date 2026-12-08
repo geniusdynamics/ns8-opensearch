@@ -10,8 +10,6 @@ set -e
 exec 1>&2
 
 # If the control reaches this step, the service can be enabled and started
-
-touch smarthost.env
-
-systemctl --user enable kickstart.service
-systemctl --user restart kickstart.service
+# List every service: restarting the pod alone does not start its children
+systemctl --user enable opensearch.service
+systemctl --user restart opensearch.service opensearch-app.service opensearch-dashboards.service

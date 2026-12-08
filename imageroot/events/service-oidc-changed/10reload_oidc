@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# The identity provider this module registered with changed (address,
+# issuer, user domain, ...) or went away. Re-register the client and re-apply
+# the configuration so single sign-on keeps working.
+# See https://docs.nethserver.org/projects/ns8/en/latest/user_domains.html
+
+import json
+import sys
+
+import agent
+import opensearch_conf
+import opensearch_sso as sso
+
+event = json.load(sys.stdin)
+saved = sso.load()
+if not saved["enabled"] or event.get("module_uuid") != saved["provider"]:
+    sys.exit(0)
+
+try:
+    config = sso.resolve(
+        {"enabled": True, "provider": saved["provider"], "domain": saved["domain"],
+         "admin_group": saved["admin_group"]},
+        apply=True)
+except SystemExit:
+    # The provider is unavailable or refused the registration: keep the
+    # working settings instead of breaking the login, and say what to do.
+    print(agent.SD_WARNING + "the identity provider changed but single sign-on cannot be "
+          "updated: open the Settings page and save again", file=sys.stderr)
+    sys.exit(0)
+
+sso.store(config)
+opensearch_conf.render_opensearch()
+opensearch_conf.render_dashboards()
+
+# Re-apply the security configuration (the issuer may have changed) and
+# restart Dashboards to read the new settings.
+agent.run_helper("apply-security-config").check_returncode()
+agent.run_helper("systemctl", "--user", "-T", "try-restart", "opensearch-dashboards.service").check_returncode()

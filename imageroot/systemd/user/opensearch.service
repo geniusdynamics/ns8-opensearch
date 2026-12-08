@@ -1,0 +1,38 @@
+#
+# Copyright (C) 2022 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+#
+# This systemd unit starts the OpenSearch pod: the engine container and the
+# Dashboards container share its network namespace.
+#
+
+[Unit]
+Description=Podman opensearch.service
+Requires=opensearch-app.service opensearch-dashboards.service
+Before=opensearch-app.service opensearch-dashboards.service
+
+[Service]
+Environment=PODMAN_SYSTEMD_UNIT=%n
+EnvironmentFile=-%S/state/environment
+Restart=always
+TimeoutStopSec=70
+ExecStartPre=/bin/rm -f %t/opensearch.pid %t/opensearch.pod-id
+# The REST API (9200) listens on every interface so other cluster nodes can
+# reach it on the WireGuard VPN; the node firewall keeps it closed to the
+# outside. Dashboards (5601) is published on loopback only, behind Traefik.
+ExecStartPre=/usr/bin/podman pod create --infra-conmon-pidfile %t/opensearch.pid \
+    --pod-id-file %t/opensearch.pod-id \
+    --name opensearch \
+    --publish 0.0.0.0:${OPENSEARCH_PORT}:9200 \
+    --publish 127.0.0.1:${DASHBOARDS_PORT}:5601 \
+    --replace
+ExecStart=/usr/bin/podman pod start --pod-id-file %t/opensearch.pod-id
+ExecStop=/usr/bin/podman pod stop --ignore --pod-id-file %t/opensearch.pod-id -t 10
+ExecStopPost=/usr/bin/podman pod rm --ignore -f --pod-id-file %t/opensearch.pod-id
+PIDFile=%t/opensearch.pid
+Type=forking
+
+[Install]
+WantedBy=default.target
