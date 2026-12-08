@@ -15,7 +15,7 @@ Before=opensearch-app.service opensearch-dashboards.service
 
 [Service]
 Environment=PODMAN_SYSTEMD_UNIT=%n
-EnvironmentFile=-%S/state/environment
+EnvironmentFile=-%E/state/environment
 Restart=always
 TimeoutStopSec=70
 ExecStartPre=/bin/rm -f %t/opensearch.pid %t/opensearch.pod-id
