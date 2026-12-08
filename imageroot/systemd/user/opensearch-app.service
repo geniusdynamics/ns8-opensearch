@@ -26,7 +26,7 @@ ExecStart=/usr/bin/podman run --conmon-pidfile %t/opensearch-app.pid \
     --env-file=%E/state/opensearch.env \
     --env-file=%E/state/passwords.env \
     --volume opensearch-data:/usr/share/opensearch/data:Z \
-    --volume %E/security:/usr/local/share/ns8-security:ro,z \
+    --volume %E/state/security:/usr/local/share/ns8-security:ro,z \
     ${OPENSEARCH_IMAGE}
 # Apply config.yml and roles_mapping.yml (single sign-on included) to the
 # security index once the node answers. Best effort: a failure keeps the
