@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+"""
+Standardized NS8 CycloneDX SBOM merger and OWASP Dependency-Track uploader.
+
+Reads:
+  1. the build-time base SBOMs under /etc/ns8-sbom or
+     $AGENT_INSTALL_DIR/etc/ns8-sbom (container and package components)
+  2. state/dependencies.json (live upstream NS8 module dependencies)
+  3. state/sbom.env or the cluster/sbom_telemetry Redis hash
+     (Dependency-Track URL and API key)
+
+Writes:
+  - state/sbom/live-sbom.json (merged CycloneDX 1.5 JSON, for auditing)
+
+The module instance is the root component with the deterministic
+bom-ref "ns8:<MODULE_UUID>": a consumer that discovered this provider
+through its srv record already has the UUID needed to link to it.
+
+This script always exits 0: an absent, unreachable or unconfigured
+Dependency-Track must never block configure-module or an event handler.
+"""
+
+import base64
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+import agent
+
+STATE_DIR = Path(os.environ.get("AGENT_STATE_DIR", "."))
+INSTALL_DIR = Path(os.environ.get("AGENT_INSTALL_DIR", "."))
+DEPS_PATH = STATE_DIR / "dependencies.json"
+SBOM_ENV_PATH = STATE_DIR / "sbom.env"
+OUT_SBOM_PATH = STATE_DIR / "sbom" / "live-sbom.json"
+SPEC_VERSION = "1.5"
+
+
+def warn(message):
+    print(agent.SD_WARNING + "push-sbom: " + message, file=sys.stderr)
+
+
+def load_env_file(path):
+    """Parse a simple KEY=VALUE env file without mutating os.environ."""
+    data = {}
+    if not path.is_file():
+        return data
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        data[key.strip()] = value.strip().strip('"').strip("'")
+    return data
+
+
+def base_sbom_paths():
+    """Every embedded base SBOM document, one per scanned image."""
+    paths = []
+    for directory in (Path("/etc/ns8-sbom"), INSTALL_DIR / "etc" / "ns8-sbom"):
+        if directory.is_dir():
+            paths.extend(sorted(p for p in directory.glob("*.json") if p not in paths))
+    return paths
+
+
+def load_base_sboms():
+    documents = []
+    for path in base_sbom_paths():
+        try:
+            documents.append(json.loads(path.read_text(encoding="utf-8")))
+        except Exception as exc:
+            warn(f"cannot read {path}: {exc}")
+    return documents
+
+
+def load_active_dependencies():
+    """Active upstream dependencies, as a list or a dict keyed by service.
+
+    Each entry: {"module_id", "module_uuid", "service_name", "version"}
+    """
+    if not DEPS_PATH.is_file():
+        return []
+    try:
+        raw = json.loads(DEPS_PATH.read_text(encoding="utf-8"))
+        entries = raw.values() if isinstance(raw, dict) else raw
+        return [entry for entry in entries
+                if isinstance(entry, dict) and entry.get("module_uuid")]
+    except Exception as exc:
+        warn(f"cannot read {DEPS_PATH}: {exc}")
+        return []
+
+
+def module_version(image_url):
+    """The image tag, e.g. ghcr.io/geniusdynamics/opensearch:1.0.0 -> 1.0.0."""
+    if not image_url:
+        return "0.0.0"
+    last_segment = image_url.rsplit("/", 1)[-1]
+    return last_segment.split(":", 1)[1] if ":" in last_segment else "latest"
+
+
+def build_merged_cyclonedx(base_sboms, active_deps, module_uuid):
+    """Merge the base documents with the live NS8 topology.
+
+    Returns (cyclonedx_dict, project_name, project_version).
+    """
+    module_id = os.environ.get("MODULE_ID", "unknown-module")
+    node_id = os.environ.get("NODE_ID", "")
+    image_url = os.environ.get("MODULE_IMAGE_URL") or os.environ.get("IMAGE_URL", "")
+    project_version = module_version(image_url)
+
+    root_ref = f"ns8:{module_uuid}"
+    root_component = {
+        "type": "application",
+        "bom-ref": root_ref,
+        "name": module_id,
+        "version": project_version,
+        "properties": [
+            {"name": "ns8:module_id", "value": module_id},
+            {"name": "ns8:module_uuid", "value": module_uuid},
+            {"name": "ns8:node_id", "value": str(node_id)},
+            {"name": "ns8:image_url", "value": image_url},
+        ],
+    }
+
+    components = {}
+    dependencies = {root_ref: set()}
+
+    for base_sbom in base_sboms:
+        base_root_ref = (base_sbom.get("metadata", {}).get("component", {}) or {}).get("bom-ref")
+        for component in base_sbom.get("components", []):
+            ref = component.get("bom-ref")
+            if ref and ref != root_ref:
+                components.setdefault(ref, component)
+        for entry in base_sbom.get("dependencies", []):
+            source = entry.get("ref")
+            if not source:
+                continue
+            # Re-anchor the scanned image root onto this module's root
+            if base_root_ref and source == base_root_ref:
+                source = root_ref
+            dependencies.setdefault(source, set()).update(entry.get("dependsOn", []))
+
+    for dep in active_deps:
+        upstream_uuid = dep["module_uuid"]
+        upstream_id = dep.get("module_id", upstream_uuid)
+        upstream_ref = f"ns8:{upstream_uuid}"
+        components[upstream_ref] = {
+            "type": "application",
+            "bom-ref": upstream_ref,
+            "name": upstream_id,
+            "version": dep.get("version", "unknown"),
+            "properties": [
+                {"name": "ns8:module_id", "value": upstream_id},
+                {"name": "ns8:module_uuid", "value": upstream_uuid},
+                {"name": "ns8:service_name", "value": dep.get("service_name", "")},
+            ],
+        }
+        dependencies[root_ref].add(upstream_ref)
+        dependencies.setdefault(upstream_ref, set())
+
+    merged = {
+        "bomFormat": "CycloneDX",
+        "specVersion": SPEC_VERSION,
+        "serialNumber": f"urn:uuid:{uuid.uuid4()}",
+        "version": 1,
+        "metadata": {
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "tools": [{"vendor": "NethServer", "name": "ns8-push-sbom", "version": "1.0.0"}],
+            "component": root_component,
+        },
+        "components": list(components.values()),
+        "dependencies": [
+            {"ref": ref, "dependsOn": sorted(targets)}
+            for ref, targets in sorted(dependencies.items())
+        ],
+    }
+    return merged, module_id, project_version
+
+
+def get_dtrack_config(rdb):
+    """Dependency-Track URL and API key.
+
+    Priority: state/sbom.env, then the cluster/sbom_telemetry hash, then a
+    discovered ns8-dependencytrack service (with the key from the hash).
+    """
+    local_env = load_env_file(SBOM_ENV_PATH)
+    url = local_env.get("DTRACK_URL", "").rstrip("/")
+    api_key = local_env.get("DTRACK_API_KEY", "")
+
+    if url and api_key:
+        return url, api_key
+
+    try:
+        cluster_cfg = rdb.hgetall("cluster/sbom_telemetry") or {}
+        url = url or cluster_cfg.get("url", "").rstrip("/")
+        api_key = api_key or cluster_cfg.get("api_key", "")
+        if not url:
+            providers = agent.list_service_providers(rdb, "dependencytrack", "http")
+            if providers:
+                provider = providers[0]
+                host = provider.get("host", "")
+                port = provider.get("port", "")
+                if host and port:
+                    url = f"{provider.get('protocol', 'http')}://{host}:{port}"
+    except Exception as exc:
+        warn(f"cannot read the Dependency-Track settings: {exc}")
+
+    return url, api_key
+
+
+def upload_to_dtrack(dtrack_url, api_key, project_name, project_version, sbom_bytes):
+    """PUT a base64 CycloneDX document to Dependency-Track /api/v1/bom."""
+    payload = json.dumps({
+        "projectName": project_name,
+        "projectVersion": project_version,
+        "autoCreate": True,
+        "bom": base64.b64encode(sbom_bytes).decode("ascii"),
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        f"{dtrack_url}/api/v1/bom", data=payload, method="PUT",
+        headers={"Content-Type": "application/json", "X-Api-Key": api_key})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        body = response.read().decode("utf-8", errors="replace")
+        print(f"push-sbom: uploaded {project_name}:{project_version} (HTTP {response.status}): {body}")
+
+
+def main():
+    rdb = None
+    try:
+        rdb = agent.redis_connect(use_replica=True)
+    except Exception as exc:
+        warn(f"cannot connect to Redis: {exc}")
+
+    module_uuid = os.environ.get("MODULE_UUID", "")
+    if not module_uuid and rdb is not None:
+        try:
+            module_uuid = rdb.hget("cluster/module_uuid", os.environ.get("MODULE_ID", "")) or ""
+        except Exception as exc:
+            warn(f"cannot read the module UUID: {exc}")
+    if not module_uuid:
+        warn("the module UUID is unknown: dependency links cannot be resolved")
+
+    merged, project_name, project_version = build_merged_cyclonedx(
+        load_base_sboms(), load_active_dependencies(), module_uuid or "unknown")
+    sbom_bytes = json.dumps(merged, indent=2).encode("utf-8")
+
+    try:
+        OUT_SBOM_PATH.parent.mkdir(parents=True, exist_ok=True)
+        OUT_SBOM_PATH.write_bytes(sbom_bytes)
+    except Exception as exc:
+        warn(f"cannot write {OUT_SBOM_PATH}: {exc}")
+
+    if rdb is None:
+        return 0
+    dtrack_url, api_key = get_dtrack_config(rdb)
+    if not dtrack_url or not api_key:
+        print("push-sbom: Dependency-Track is not configured; the local SBOM is saved only.")
+        return 0
+    try:
+        upload_to_dtrack(dtrack_url, api_key, project_name, project_version, sbom_bytes)
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        warn(f"HTTP {exc.code} uploading the SBOM to {dtrack_url}: {body}")
+    except Exception as exc:
+        warn(f"cannot upload the SBOM to {dtrack_url}: {exc}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

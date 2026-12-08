@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Report this module instance and its live upstream dependencies as a
+# CycloneDX SBOM (imageroot/bin/push-sbom). Best effort: an absent or
+# unreachable Dependency-Track never fails the configuration.
+
+import os
+import sys
+
+import agent
+
+try:
+    agent.run_helper(os.path.join(os.environ["AGENT_INSTALL_DIR"], "bin", "push-sbom"))
+except Exception as ex:
+    print(agent.SD_WARNING + f"SBOM report skipped: {ex}", file=sys.stderr)

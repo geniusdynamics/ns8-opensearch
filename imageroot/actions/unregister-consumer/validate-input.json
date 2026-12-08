@@ -1,0 +1,21 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Unregister a consumer module",
+    "$id": "http://nethserver.org/json-schema/task/input/opensearch/unregister-consumer",
+    "description": "Remove the credentials and the dependency record of a consumer module",
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+        "consumer_module_id": {
+            "type": "string",
+            "description": "Module to remove. Allowed only for tasks without a calling module",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "maxLength": 64
+        },
+        "consumer_module_uuid": {
+            "type": "string",
+            "description": "UUID of the consumer module, checked against the cluster when given",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        }
+    }
+}

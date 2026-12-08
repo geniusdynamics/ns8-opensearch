@@ -7,27 +7,28 @@
 
 # Give a consuming module a dedicated OpenSearch user, role and index prefix,
 # so it can store its data here without the admin credentials. The caller is
-# identified by the task context (it needs the opensearch@any:consumer
-# authorization); an administrator can name the module with module_id.
+# identified by the task context (authorization opensearch@any:consumer); an
+# administrator can name the module with consumer_module_id.
 #
-# The returned password is the only copy: it is not saved by this module. A
+# The returned password is the only copy: this module does not save it. A
 # repeated call creates a new password for the same user.
+#
+# The provider records its dependents in Redis. The consumer records the
+# reverse dependency in its own namespace (module/<id>/dependencies), which
+# this module cannot write: the answer carries provider_module_id and
+# provider_module_uuid for that.
 
-import base64
 import json
 import os
 import re
 import secrets
-import ssl
 import string
 import sys
-import time
-import urllib.error
-import urllib.request
 
 import agent
+import opensearch_security as security
 
-NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 
 data = json.load(sys.stdin)
 
@@ -39,60 +40,46 @@ def invalid(field, error):
     sys.exit(3)
 
 
-task_user = os.environ.get("AGENT_TASK_USER", "")
-if task_user:
-    if "module_id" in data:
-        invalid("module_id", "module_id_not_allowed")
-    if not re.fullmatch(r"module/[A-Za-z0-9_.-]+", task_user):
-        invalid("module_id", "caller_not_a_module")
-    module = task_user.removeprefix("module/")
-else:
-    if not data.get("module_id"):
-        invalid("module_id", "module_id_required")
-    module = data["module_id"]
+def consumer_identity():
+    """The consumer module, from the task context or from the request."""
+    task_user = os.environ.get("AGENT_TASK_USER", "")
+    requested = data.get("consumer_module_id") or ""
+    if task_user:
+        if not re.fullmatch(r"module/[A-Za-z0-9_.-]+", task_user):
+            invalid("consumer_module_id", "caller_not_a_module")
+        consumer = task_user.split("/", 1)[1]
+        if requested and requested != consumer:
+            invalid("consumer_module_id", "consumer_module_id_not_allowed")
+    else:
+        if not requested:
+            invalid("consumer_module_id", "consumer_module_id_required")
+        consumer = requested
+    if not NAME_RE.fullmatch(consumer):
+        invalid("consumer_module_id", "invalid_name")
+    return consumer
 
-prefix = (data.get("index_prefix") or module).strip()
-for value, field in ((module, "module_id"), (prefix, "index_prefix")):
-    if not NAME_RE.fullmatch(value):
-        invalid(field, "invalid_name")
 
-username = f"{module}_app"
-role = f"{module}_app"
+consumer = consumer_identity()
+prefix = (data.get("index_prefix") or consumer).strip()
+if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", prefix):
+    invalid("index_prefix", "invalid_name")
+
+rdb = agent.redis_connect(use_replica=True)
+actual_uuid = rdb.hget("cluster/module_uuid", consumer) or ""
+provided_uuid = data.get("consumer_module_uuid") or ""
+if provided_uuid and actual_uuid and provided_uuid != actual_uuid:
+    invalid("consumer_module_uuid", "module_uuid_mismatch")
+consumer_uuid = actual_uuid or provided_uuid
+
+# OpenSearch user names allow letters, digits, underscores and dashes
+suffix = re.sub(r"[^A-Za-z0-9_-]", "_", consumer)
+username = f"ns8_{suffix}"
+role = f"ns8_{suffix}_role"
 alphabet = string.ascii_letters + string.digits + "!#%+,-.:?@_~"
 password = "".join(secrets.choice(alphabet) for _ in range(32))
 
-state = os.environ["AGENT_STATE_DIR"]
-admin_password = agent.read_envfile(os.path.join(state, "passwords.env"))["OPENSEARCH_INITIAL_ADMIN_PASSWORD"]
-base_url = f"https://127.0.0.1:{os.environ['OPENSEARCH_PORT']}"
-context = ssl.create_default_context()
-context.check_hostname = False
-context.verify_mode = ssl.CERT_NONE
-authorization = "Basic " + base64.b64encode(f"admin:{admin_password}".encode()).decode()
-
-
-def api(method, path, body=None):
-    payload = json.dumps(body).encode() if body is not None else None
-    request = urllib.request.Request(base_url + path, data=payload, method=method, headers={
-        "Authorization": authorization,
-        "Content-Type": "application/json",
-    })
-    with urllib.request.urlopen(request, context=context, timeout=30) as response:
-        return json.loads(response.read() or b"{}")
-
-
-# The engine may still be starting: retry the connection for a while.
-deadline = time.time() + 180
-while True:
-    try:
-        api("GET", "/_cluster/health")
-        break
-    except (urllib.error.URLError, ConnectionError, OSError) as ex:
-        if time.time() > deadline:
-            print(agent.SD_ERR + f"OpenSearch is not reachable: {ex}", file=sys.stderr)
-            sys.exit(2)
-        time.sleep(5)
-
-api("PUT", f"/_plugins/_security/api/roles/{role}", {
+security.wait()
+security.request("PUT", f"/_plugins/_security/api/roles/{role}", {
     "cluster_permissions": ["cluster_monitor", "indices:data/read/scroll"],
     "index_permissions": [{
         "index_patterns": [f"{prefix}*"],
@@ -100,19 +87,23 @@ api("PUT", f"/_plugins/_security/api/roles/{role}", {
     }],
     "tenant_permissions": [],
 })
-api("PUT", f"/_plugins/_security/api/internalusers/{username}", {
+security.request("PUT", f"/_plugins/_security/api/internalusers/{username}", {
     "password": password,
     "backend_roles": [],
-    "attributes": {"ns8_module": module, "index_prefix": prefix},
+    "attributes": {"ns8_module": consumer, "index_prefix": prefix},
 })
-api("PUT", f"/_plugins/_security/api/rolesmapping/{role}", {
+security.request("PUT", f"/_plugins/_security/api/rolesmapping/{role}", {
     "users": [username],
     "backend_roles": [],
     "hosts": [],
 })
 
-rdb = agent.redis_connect(use_replica=True)
+prdb = agent.redis_connect(privileged=True)
+prdb.sadd(f"module/{os.environ['MODULE_ID']}/dependents", consumer)
+
+provider_uuid = os.environ.get("MODULE_UUID") or prdb.hget("cluster/module_uuid", os.environ["MODULE_ID"]) or ""
 vpn_address = rdb.hget(f"node/{os.environ['NODE_ID']}/vpn", "ip_address") or "127.0.0.1"
+
 json.dump({
     "host": vpn_address,
     "port": int(os.environ["OPENSEARCH_PORT"]),
@@ -120,4 +111,6 @@ json.dump({
     "username": username,
     "password": password,
     "index_prefix": prefix,
+    "provider_module_id": os.environ["MODULE_ID"],
+    "provider_module_uuid": provider_uuid,
 }, fp=sys.stdout)

@@ -1,5 +1,6 @@
 *** Settings ***
 Library    SSHLibrary
+Library    String
 
 *** Variables ***
 # Any resolvable-looking name: the schema demands a dot, nothing resolves it.
@@ -37,6 +38,39 @@ Check if the opensearch API is published to other modules
     ...    return_rc=True
     Should Be Equal As Integers    ${rc}  0
     Should Not Be Equal    ${output}    ${EMPTY}
+
+Check if consumer credentials are scoped
+    ${output}  ${rc} =    Execute Command
+    ...    api-cli run module/${module_id}/register-consumer --data '{"consumer_module_id":"testconsumer","index_prefix":"testconsumer"}'
+    ...    return_rc=True
+    Should Be Equal As Integers    ${rc}  0
+    ${consumer} =    Evaluate    json.loads('''${output}''')    modules=json
+    ${port} =    Execute Command    redis-cli --no-auth-warning hget module/${module_id}/srv/tcp/opensearch port
+    ${port} =    Strip String    ${port}
+    # Its own indexes are writable
+    ${own} =    Execute Command    curl -k -s -o /dev/null -D - -X PUT -H 'Content-Type: application/json' -d '{"a":1}' -u '${consumer}[username]:${consumer}[password]' https://127.0.0.1:${port}/testconsumer-files/_doc/1 | head -1
+    Should Contain    ${own}    201
+    # Other indexes are not
+    ${other} =    Execute Command    curl -k -s -o /dev/null -D - -u '${consumer}[username]:${consumer}[password]' https://127.0.0.1:${port}/other-index | head -1
+    Should Contain    ${other}    403
+    ${members} =    Execute Command    redis-cli --no-auth-warning smembers module/${module_id}/dependents
+    Should Contain    ${members}    testconsumer
+
+Check if consumer credentials are removed
+    ${rc} =    Execute Command
+    ...    api-cli run module/${module_id}/unregister-consumer --data '{"consumer_module_id":"testconsumer"}'
+    ...    return_rc=True  return_stdout=False
+    Should Be Equal As Integers    ${rc}  0
+    ${members} =    Execute Command    redis-cli --no-auth-warning smembers module/${module_id}/dependents
+    Should Not Contain    ${members}    testconsumer
+
+Check if the SBOM is generated without Dependency-Track
+    # push-sbom must exit 0 even when no Dependency-Track is configured
+    ${rc} =    Execute Command    runagent -m ${module_id} /home/${module_id}/.config/bin/push-sbom
+    ...    return_rc=True  return_stdout=False
+    Should Be Equal As Integers    ${rc}  0
+    ${check} =    Execute Command    test -s /home/${module_id}/.config/state/sbom/live-sbom.json && echo present
+    Should Contain    ${check}    present
 
 Check if opensearch is removed correctly
     ${rc} =    Execute Command    remove-module --no-preserve ${module_id}
