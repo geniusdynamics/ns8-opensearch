@@ -10,8 +10,8 @@ After=opensearch.service opensearch-app.service
 
 [Service]
 Environment=PODMAN_SYSTEMD_UNIT=%n
-EnvironmentFile=%S/state/environment
-WorkingDirectory=%S/state
+EnvironmentFile=%E/state/environment
+WorkingDirectory=%E/state
 Restart=always
 RestartSec=10
 TimeoutStopSec=70
@@ -21,9 +21,9 @@ ExecStartPre=/bin/rm -f %t/opensearch-dashboards.pid %t/opensearch-dashboards.ct
 ExecStart=/usr/bin/podman run --conmon-pidfile %t/opensearch-dashboards.pid \
     --cidfile %t/opensearch-dashboards.ctr-id --cgroups=no-conmon \
     --pod-id-file %t/opensearch.pod-id --replace -d --name opensearch-dashboards \
-    --env-file=%S/state/passwords.env \
-    --env-file=%S/state/oidc.env \
-    --volume %S/state/opensearch_dashboards.yml:/usr/share/opensearch-dashboards/config/opensearch_dashboards.yml:ro,z \
+    --env-file=%E/state/passwords.env \
+    --env-file=%E/state/oidc.env \
+    --volume %E/state/opensearch_dashboards.yml:/usr/share/opensearch-dashboards/config/opensearch_dashboards.yml:ro,z \
     ${OPENSEARCH_DASHBOARDS_IMAGE}
 ExecStop=/usr/bin/podman stop --ignore --cidfile %t/opensearch-dashboards.ctr-id -t 10
 ExecStopPost=/usr/bin/podman rm --ignore -f --cidfile %t/opensearch-dashboards.ctr-id
