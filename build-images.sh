@@ -18,10 +18,9 @@ reponame="opensearch"
 # renovate: datasource=npm packageName=corepack
 corepack_version=0.36.0
 # renovate: datasource=docker packageName=docker.io/opensearchproject/opensearch
-OPENSEARCH_VERSION=3.10.0
+OPENSEARCH_VERSION=3.10.1
 # renovate: datasource=docker packageName=docker.io/opensearchproject/opensearch-dashboards
-OPENSEARCH_DASHBOARDS_VERSION=3.10.0
-
+OPENSEARCH_DASHBOARDS_VERSION=3.10.1
 # Create a new empty container image
 container=$(buildah from scratch)
 
